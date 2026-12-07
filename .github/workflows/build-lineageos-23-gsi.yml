@@ -31,17 +31,17 @@ concurrency:
   group: lineageos-23-gsi-build
   cancel-in-progress: false
 
+# All jobs intentionally use the same self-hosted runner and persistent source
+# directory. The Android source tree is too large to transfer as a job artifact.
+env:
+  SOURCE_DIR: /opt/android/lineageos-23.2
+  DEBIAN_FRONTEND: noninteractive
+
 jobs:
-  build:
-    # Use a self-hosted Linux x64 runner with substantial disk space (source tree
-    # plus output can exceed 200 GiB). Configure runner labels accordingly.
+  download_source:
+    name: Pull and download LineageOS source
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 360
-    env:
-      DEBIAN_FRONTEND: noninteractive
-      JOBS: ${{ inputs.build_jobs }}
-      JAVA17: /usr/lib/jvm/java-17-openjdk-amd64
-      RELEASE_CONFIG: bp4a
     steps:
       - name: Checkout build scripts and manifest
         uses: actions/checkout@v4
@@ -49,15 +49,10 @@ jobs:
           ref: lineage-23.2
           path: lineage_gsi
 
-      - name: Install build dependencies
+      - name: Install repo bootstrap dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
-            git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32z1-dev \
-            liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2-utils \
-            lzop pngcrush python3 python-is-python3 rsync schedtool squashfs-tools \
-            unzip xz-utils zip zlib1g-dev openjdk-17-jdk
+          sudo apt-get install -y --no-install-recommends curl git git-lfs python3
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
 
@@ -71,40 +66,127 @@ jobs:
 
       - name: Initialize LineageOS 23.2 and local manifest
         run: |
+          mkdir -p "$SOURCE_DIR"
+          cd "$SOURCE_DIR"
           mkdir -p .repo/local_manifests
-          cp lineage_gsi/manifest/lineage_gsi.xml .repo/local_manifests/lineage_gsi.xml
-          repo init -u https://github.com/LineageOS/android.git \
-            -b lineage-23.2 --git-lfs
+          cp "$GITHUB_WORKSPACE/lineage_gsi/manifest/lineage_gsi.xml" \
+            .repo/local_manifests/lineage_gsi.xml
+          if [ ! -d .repo ]; then
+            repo init -u https://github.com/LineageOS/android.git \
+              -b lineage-23.2 --git-lfs
+          else
+            repo init -u https://github.com/LineageOS/android.git \
+              -b lineage-23.2 --git-lfs
+          fi
 
       - name: Sync source
         run: |
+          cd "$SOURCE_DIR"
           repo sync -c --force-sync --optimized-fetch --no-tags \
             --no-clone-bundle --prune -j${{ inputs.sync_jobs }}
 
+  configure_environment:
+    name: Configure Android build environment
+    needs: download_source
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 60
+    steps:
+      - name: Install build dependencies and JDK 17
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache flex g++-multilib gcc-multilib \
+            gnupg gperf imagemagick lib32ncurses-dev lib32z1-dev \
+            liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2-utils \
+            lzop pngcrush python3 python-is-python3 rsync schedtool squashfs-tools \
+            unzip xz-utils zip zlib1g-dev openjdk-17-jdk
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          java -version
+          test -d /usr/lib/jvm/java-17-openjdk-amd64
+
+      - name: Verify source workspace
+        run: |
+          test -d "$SOURCE_DIR/.repo"
+          test -f "$SOURCE_DIR/lineage_gsi/manifest/lineage_gsi.xml" || \
+            test -f "$GITHUB_WORKSPACE/lineage_gsi/manifest/lineage_gsi.xml"
+
+  build_and_package:
+    name: Build and package GSI image
+    needs: configure_environment
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 360
+    env:
+      JOBS: ${{ inputs.build_jobs }}
+      JAVA17: /usr/lib/jvm/java-17-openjdk-amd64
+      RELEASE_CONFIG: bp4a
+    steps:
+      - name: Checkout build scripts
+        uses: actions/checkout@v4
+        with:
+          ref: lineage-23.2
+          path: lineage_gsi
+
+      - name: Place build scripts in source workspace
+        run: |
+          mkdir -p "$SOURCE_DIR/lineage_gsi"
+          cp -a "$GITHUB_WORKSPACE/lineage_gsi/." "$SOURCE_DIR/lineage_gsi/"
+
       - name: Build image and metadata
         run: |
+          cd "$SOURCE_DIR"
           bash lineage_gsi/scripts/build.sh ${{ inputs.variant }}
 
       - name: Verify generated artifacts
         run: |
           set -euo pipefail
+          cd "$SOURCE_DIR"
           release_dir="$(find release -mindepth 1 -maxdepth 1 -type d | sort | tail -1)"
           test -n "$release_dir"
           test -s "$release_dir/manifest-snapshot.xml"
           find "$release_dir" -maxdepth 1 -type f -name '*.img.xz' -print -quit | grep -q .
           find "$release_dir" -maxdepth 1 -type f -name '*.img.xz.sha256' -print -quit | grep -q .
           (cd "$release_dir" && sha256sum -c *.img.xz.sha256)
-          echo "Artifacts found in $release_dir"
-          ls -lh "$release_dir"
+          mkdir -p "$GITHUB_WORKSPACE/staged-release"
+          cp "$release_dir"/*.img.xz "$GITHUB_WORKSPACE/staged-release/"
+          cp "$release_dir"/*.img.xz.sha256 "$GITHUB_WORKSPACE/staged-release/"
+          cp "$release_dir/manifest-snapshot.xml" "$GITHUB_WORKSPACE/staged-release/"
+          ls -lh "$GITHUB_WORKSPACE/staged-release"
 
-      - name: Upload GSI image and manifest
+      - name: Handoff packaged files to upload job
+        uses: actions/upload-artifact@v4
+        with:
+          name: lineageos-23.2-gsi-handoff-${{ github.run_id }}
+          path: staged-release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  upload_release:
+    name: Upload final build artifacts
+    needs: build_and_package
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    steps:
+      - name: Download packaged files
+        uses: actions/download-artifact@v4
+        with:
+          name: lineageos-23.2-gsi-handoff-${{ github.run_id }}
+          path: release
+
+      - name: Verify checksums before upload
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum -c *.img.xz.sha256
+          test -s manifest-snapshot.xml
+          ls -lh
+
+      - name: Upload final GSI image and manifest
         uses: actions/upload-artifact@v4
         with:
           name: lineageos-23.2-gsi-${{ inputs.variant }}-${{ github.run_number }}
-          path: |
-            release/**/*.img.xz
-            release/**/*.img.xz.sha256
-            release/**/manifest-snapshot.xml
+          path: release/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
