@@ -52,7 +52,12 @@ jobs:
       - name: Install repo bootstrap dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends curl git git-lfs python3
+          sudo apt-get install -y --no-install-recommends \
+            curl git git-lfs python3 ca-certificates
+          git config --global user.name "LineageOS CI Builder"
+          git config --global user.email "lineageos-ci@localhost"
+          git config --global trailer.changeid.key "Change-Id"
+          git lfs install
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
 
@@ -90,20 +95,31 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache flex g++-multilib gcc-multilib \
-            gnupg gperf imagemagick lib32ncurses-dev lib32z1-dev \
-            liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2-utils \
-            lzop pngcrush python3 python-is-python3 rsync schedtool squashfs-tools \
-            unzip xz-utils zip zlib1g-dev openjdk-17-jdk
+            bc bison build-essential ccache curl erofs-utils flex \
+            g++-multilib gcc-multilib git git-lfs gnupg gperf imagemagick kmod \
+            protobuf-compiler python3-protobuf python3 python-is-python3 \
+            lib32readline-dev lib32z1-dev lib32ncurses-dev libdw-dev libelf-dev \
+            libgnutls28-dev liblz4-tool lz4 libsdl1.2-dev libssl-dev \
+            libxml2 libxml2-utils lzop pngcrush rsync schedtool squashfs-tools \
+            xsltproc xxd zip zlib1g-dev unzip xz-utils openjdk-17-jdk
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
           java -version
           test -d /usr/lib/jvm/java-17-openjdk-amd64
+          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> "$GITHUB_ENV"
+          echo "USE_CCACHE=1" >> "$GITHUB_ENV"
+          echo "CCACHE_EXEC=/usr/bin/ccache" >> "$GITHUB_ENV"
+          ccache -M 50G
+          ccache -o compression=true
+          cd "$SOURCE_DIR"
+          bash -lc 'source build/envsetup.sh && type croot && type m'
 
       - name: Verify source workspace
         run: |
           test -d "$SOURCE_DIR/.repo"
           test -f "$SOURCE_DIR/.repo/local_manifests/lineage_gsi.xml"
+          test -f "$SOURCE_DIR/build/envsetup.sh"
+          test -d "$SOURCE_DIR/treble_app"
 
   build_and_package:
     name: Build and package GSI image
