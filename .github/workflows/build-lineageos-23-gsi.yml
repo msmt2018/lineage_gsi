@@ -1,0 +1,110 @@
+name: Build LineageOS 23.2 GSI
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: GSI variant to build
+        type: choice
+        required: true
+        default: bgN4
+        options:
+          - bgN4
+          - bvN4
+          - bgNE
+          - bvNE
+      sync_jobs:
+        description: Parallel repo sync jobs (large RAM/storage runner recommended)
+        type: number
+        required: true
+        default: 8
+      build_jobs:
+        description: Parallel build jobs
+        type: number
+        required: true
+        default: 8
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lineageos-23-gsi-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Use a self-hosted Linux x64 runner with substantial disk space (source tree
+    # plus output can exceed 200 GiB). Configure runner labels accordingly.
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 360
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      JOBS: ${{ inputs.build_jobs }}
+      JAVA17: /usr/lib/jvm/java-17-openjdk-amd64
+      RELEASE_CONFIG: bp4a
+    steps:
+      - name: Checkout build scripts and manifest
+        uses: actions/checkout@v4
+        with:
+          ref: lineage-23.2
+          path: lineage_gsi
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32z1-dev \
+            liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2-utils \
+            lzop pngcrush python3 python-is-python3 rsync schedtool squashfs-tools \
+            unzip xz-utils zip zlib1g-dev openjdk-17-jdk
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Install repo tool
+        run: |
+          sudo install -d -m 0755 /usr/local/bin
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo \
+            -o /usr/local/bin/repo
+          sudo chmod 0755 /usr/local/bin/repo
+          repo --version
+
+      - name: Initialize LineageOS 23.2 and local manifest
+        run: |
+          mkdir -p .repo/local_manifests
+          cp lineage_gsi/manifest/lineage_gsi.xml .repo/local_manifests/lineage_gsi.xml
+          repo init -u https://github.com/LineageOS/android.git \
+            -b lineage-23.2 --git-lfs
+
+      - name: Sync source
+        run: |
+          repo sync -c --force-sync --optimized-fetch --no-tags \
+            --no-clone-bundle --prune -j${{ inputs.sync_jobs }}
+
+      - name: Build image and metadata
+        run: |
+          bash lineage_gsi/scripts/build.sh ${{ inputs.variant }}
+
+      - name: Verify generated artifacts
+        run: |
+          set -euo pipefail
+          release_dir="$(find release -mindepth 1 -maxdepth 1 -type d | sort | tail -1)"
+          test -n "$release_dir"
+          test -s "$release_dir/manifest-snapshot.xml"
+          find "$release_dir" -maxdepth 1 -type f -name '*.img.xz' -print -quit | grep -q .
+          find "$release_dir" -maxdepth 1 -type f -name '*.img.xz.sha256' -print -quit | grep -q .
+          (cd "$release_dir" && sha256sum -c *.img.xz.sha256)
+          echo "Artifacts found in $release_dir"
+          ls -lh "$release_dir"
+
+      - name: Upload GSI image and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: lineageos-23.2-gsi-${{ inputs.variant }}-${{ github.run_number }}
+          path: |
+            release/**/*.img.xz
+            release/**/*.img.xz.sha256
+            release/**/manifest-snapshot.xml
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
