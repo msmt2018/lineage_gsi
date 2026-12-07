@@ -71,13 +71,8 @@ jobs:
           mkdir -p .repo/local_manifests
           cp "$GITHUB_WORKSPACE/lineage_gsi/manifest/lineage_gsi.xml" \
             .repo/local_manifests/lineage_gsi.xml
-          if [ ! -d .repo ]; then
-            repo init -u https://github.com/LineageOS/android.git \
-              -b lineage-23.2 --git-lfs
-          else
-            repo init -u https://github.com/LineageOS/android.git \
-              -b lineage-23.2 --git-lfs
-          fi
+          repo init -u https://github.com/LineageOS/android.git \
+            -b lineage-23.2 --git-lfs
 
       - name: Sync source
         run: |
@@ -108,8 +103,7 @@ jobs:
       - name: Verify source workspace
         run: |
           test -d "$SOURCE_DIR/.repo"
-          test -f "$SOURCE_DIR/lineage_gsi/manifest/lineage_gsi.xml" || \
-            test -f "$GITHUB_WORKSPACE/lineage_gsi/manifest/lineage_gsi.xml"
+          test -f "$SOURCE_DIR/.repo/local_manifests/lineage_gsi.xml"
 
   build_and_package:
     name: Build and package GSI image
